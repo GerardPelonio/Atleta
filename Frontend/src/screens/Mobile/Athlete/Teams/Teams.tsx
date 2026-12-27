@@ -1,0 +1,512 @@
+import React, { useCallback, useContext, useEffect, useState } from "react";
+import {
+  Alert,
+  Animated,
+  Image,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import styles from "./styles/Teams";
+import { Ionicons } from "@expo/vector-icons";
+import { TeamDetailsScreen } from "./TeamDetails";
+import { InquireCoachScreen } from "./InquireCoach";
+import { InquiriesScreen } from "./Inquiries";
+import { requestAuthenticatedJson } from "../../Authentication/authShared";
+import { doc, getDoc } from "firebase/firestore";
+import { db } from "../../../../services/firebaseClient";
+import {
+  Coach,
+  TeamSchema,
+  CoachProfileSchema,
+  InquirySchema,
+  CoachesCacheState,
+  DEFAULT_SPORT_CHIPS,
+  clearCoachesMemoryCache,
+  CoachesContext,
+  CoachesProvider,
+  useCoaches,
+} from "./CoachesContext";
+
+// Re-export schemas and cache functions for backwards compatibility across all modules
+export {
+  Coach,
+  TeamSchema,
+  CoachProfileSchema,
+  InquirySchema,
+  CoachesCacheState,
+  clearCoachesMemoryCache,
+};
+
+type ScreenState = "DIRECTORY" | "TEAM_DETAILS" | "COACH_PROFILE" | "INQUIRIES";
+
+export interface TeamsProps {
+  onNavigateTab?: (tabName: "HOME" | "COACHES" | "PROFILE") => void;
+  onScreenStateChange?: (isSubScreen: boolean) => void;
+  athleteCategory?: string;
+  onRefresh?: () => void;
+  isRefreshing?: boolean;
+}
+
+const renderSportChipIcon = (sportValue: string, isSelected: boolean) => {
+  const norm = sportValue.toUpperCase().trim();
+  const tintColor = isSelected ? "#38BDF8" : "#94A3B8";
+  if (norm === "ALL") {
+    return <Ionicons name="apps-outline" size={16} color={tintColor} />;
+  }
+  if (norm.includes("BASKET")) {
+    return <Ionicons name="basketball-outline" size={16} color={tintColor} />;
+  }
+  if (norm.includes("TRACK") || norm.includes("FIELD") || norm.includes("ATHLETIC")) {
+    return (
+      <Image
+        source={require("../../../../assets/Athleticsicon.png")}
+        style={[styles.sportChipIconImage, { tintColor }]}
+        resizeMode="contain"
+      />
+    );
+  }
+  if (norm.includes("SWIM")) {
+    return (
+      <Image
+        source={require("../../../../assets/swimmingicon.png")}
+        style={[styles.sportChipIconImage, { tintColor }]}
+        resizeMode="contain"
+      />
+    );
+  }
+  if (norm.includes("VOLLEY")) {
+    return <Ionicons name="football-outline" size={16} color={tintColor} />;
+  }
+  if (norm.includes("TENNIS") || norm.includes("PICKLE") || norm.includes("BADMINTON")) {
+    return <Ionicons name="tennisball-outline" size={16} color={tintColor} />;
+  }
+  return <Ionicons name="trophy-outline" size={16} color={tintColor} />;
+};
+
+function TeamsContent({
+  onNavigateTab,
+  onScreenStateChange,
+  athleteCategory,
+  onRefresh,
+  isRefreshing,
+}: TeamsProps) {
+  const [currentScreen, setCurrentScreen] = useState<ScreenState>("DIRECTORY");
+  const [selectedTeam, setSelectedTeam] = useState<TeamSchema | null>(null);
+  const [selectedCoach, setSelectedCoach] = useState<CoachProfileSchema | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const pulseAnim = useState(new Animated.Value(0.3))[0];
+
+  const {
+    teams,
+    inquiries,
+    sportChips,
+    selectedSport,
+    setSelectedSport,
+    searchQuery,
+    setSearchQuery,
+    isLoading,
+    refreshCoaches,
+    filteredTeams,
+  } = useCoaches();
+
+  useEffect(() => {
+    if (onScreenStateChange) {
+      onScreenStateChange(currentScreen !== "DIRECTORY");
+    }
+  }, [currentScreen, onScreenStateChange]);
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await refreshCoaches();
+      if (onRefresh) onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [refreshCoaches, onRefresh]);
+
+  useEffect(() => {
+    if (isLoading && (!filteredTeams || filteredTeams.length === 0)) {
+      const loop = Animated.loop(
+        Animated.sequence([
+          Animated.timing(pulseAnim, {
+            toValue: 0.8,
+            duration: 600,
+            useNativeDriver: true,
+          }),
+          Animated.timing(pulseAnim, {
+            toValue: 0.3,
+            duration: 600,
+            useNativeDriver: true,
+          }),
+        ])
+      );
+      loop.start();
+      return () => loop.stop();
+    }
+  }, [isLoading, filteredTeams, pulseAnim]);
+
+  const handleOpenTeam = async (team: TeamSchema) => {
+    setSelectedTeam(team);
+    setCurrentScreen("TEAM_DETAILS");
+
+    if (team.team_id) {
+      let detailed: any = await requestAuthenticatedJson(`/teams/${team.team_id}`).catch(() => null);
+      if (!detailed) {
+        try {
+          const snap = await getDoc(doc(db, "Teams", team.team_id));
+          if (snap && snap.exists()) {
+            detailed = snap.data();
+          }
+        } catch (_) {}
+      }
+
+      if (detailed) {
+        const rawCoach = detailed.coach || detailed.head_coach || {};
+        const rawCoachName = detailed.coach_name || rawCoach.full_name || rawCoach.name || team.head_coach.full_name;
+        setSelectedTeam({
+          ...team,
+          description: detailed.description || detailed.mission_statement || team.description,
+          region: detailed.region || team.region,
+          roster_athletes: Array.isArray(detailed.roster) ? detailed.roster.map((r: any) => r.athlete_id) : team.roster_athletes,
+          head_coach: {
+            coach_id: rawCoach.coach_id || team.head_coach.coach_id,
+            full_name: (rawCoachName || team.head_coach.full_name).toUpperCase(),
+            role_title: (rawCoach.role_title || rawCoach.current_institution || team.head_coach.role_title).toUpperCase(),
+            years_experience: rawCoach.years_of_experience ? `${rawCoach.years_of_experience} Years` : team.head_coach.years_experience,
+            quote: rawCoach.quote || team.head_coach.quote,
+          },
+        });
+      }
+    }
+  };
+
+  const handleOpenCoach = (coachId?: string) => {
+    const targetId = coachId || selectedTeam?.head_coach.coach_id;
+    if (!targetId) return;
+
+    if (athleteCategory && selectedTeam?.sport_type) {
+      const normSport = (s?: string) => (s || "").toUpperCase().replace(/&/g, "AND").replace(/\s+/g, "").trim();
+      const athleteSport = normSport(athleteCategory);
+      const teamSport = normSport(selectedTeam.sport_type);
+      if (athleteSport && teamSport && teamSport !== "ALL" && athleteSport !== teamSport && !athleteSport.includes(teamSport) && !teamSport.includes(athleteSport)) {
+        Alert.alert(
+          "Cannot Inquire with Different Sport",
+          "Cannot Inquire with Different Sport. Change your sport in profile page to proceed."
+        );
+        return;
+      }
+    }
+
+    // Use available head coach info immediately as initial state to prevent any empty flicker or lag
+    if (selectedTeam && selectedTeam.head_coach && (selectedTeam.head_coach.coach_id === targetId || !selectedCoach)) {
+      setSelectedCoach({
+        coach_id: targetId,
+        full_name: selectedTeam.head_coach.full_name || "Coach",
+        institution: selectedTeam.team_name || "Athletic Program",
+        role_title: selectedTeam.head_coach.role_title || "Head Coach",
+        sport: selectedTeam.sport_type,
+        sport_type: selectedTeam.sport_type,
+        tags: [selectedTeam.sport_type, "VERIFIED COACH"],
+        years_experience: selectedTeam.head_coach.years_experience || "Not specified",
+        core_specialties: [],
+        success_rate: "Not specified",
+        recruits_placed: "",
+        philosophy: selectedTeam.head_coach.quote || "Not specified",
+        quote: selectedTeam.head_coach.quote || "Not specified",
+        certificates: [],
+        contact_info: {
+          email: "Not specified",
+          facebook: "Not specified",
+          phone: "Not specified",
+        },
+      });
+    }
+
+    // Switch screen INSTANTLY upon tap (0ms latency)
+    setCurrentScreen("COACH_PROFILE");
+
+    // Decoupled supplementary data fetching runs in background smoothly
+    (async () => {
+      try {
+        let res: any = await requestAuthenticatedJson(`/coaches/${targetId}`).catch(() => null);
+        let c = res ? (res.profile || res.coach || res) : null;
+        if (!c) {
+          const cleanId = targetId.replace(/^coach_/, "");
+          const [cSnap, uSnap] = await Promise.all([
+            getDoc(doc(db, "Coach_Profiles", targetId)).catch(() => null),
+            getDoc(doc(db, "Coach_Profiles", cleanId)).catch(() => null),
+            getDoc(doc(db, "Users", cleanId)).catch(() => null),
+            getDoc(doc(db, "Users", targetId)).catch(() => null),
+          ]);
+          const cpData = (cSnap && cSnap.exists()) ? cSnap.data() : (uSnap && uSnap.exists()) ? uSnap.data() : null;
+          const uData = (uSnap && uSnap.exists()) ? uSnap.data() : null;
+          if (cpData || uData) {
+            c = {
+              ...cpData,
+              ...uData,
+              full_name: uData?.full_name || (uData?.first_name ? `${uData.first_name} ${uData.last_name || ""}`.trim() : "") || cpData?.full_name,
+              email: uData?.email || cpData?.email,
+              phone: uData?.contact_number || uData?.phone || cpData?.phone,
+            };
+          }
+        }
+
+        if (c) {
+          const firstName = c.first_name || "";
+          const lastName = c.last_name || "";
+          const fullName = c.full_name || `${firstName} ${lastName}`.trim() || selectedTeam?.head_coach.full_name || "Coach Profile";
+          const inst = c.current_institution || c.institution || (selectedTeam?.team_name) || "Athletic Program";
+          const sport = (c.sport_type || selectedTeam?.sport_type || "Basketball").toUpperCase();
+
+          setSelectedCoach({
+            coach_id: c.coach_id || targetId,
+            full_name: fullName.toUpperCase(),
+            institution: inst,
+            role_title: c.role_title || `${sport} HEAD COACH`,
+            tags: Array.isArray(c.tags) && c.tags.length > 0 ? c.tags : [sport, "VERIFIED COACH"],
+            years_experience: c.years_of_experience || c.years_experience ? `${c.years_of_experience || c.years_experience} Years` : (selectedTeam?.head_coach.years_experience || "Not specified"),
+            core_specialties: Array.isArray(c.specialties) && c.specialties.length > 0 ? c.specialties : Array.isArray(c.core_specialties) && c.core_specialties.length > 0 ? c.core_specialties : [],
+            success_rate: c.success_rate !== undefined && c.success_rate !== null ? `${c.success_rate}%` : "Not specified",
+            recruits_placed: c.recruits_placed || "",
+            philosophy: c.coachingPhilosophy || c.coaching_philosophy || c.philosophy || c.bio || selectedTeam?.head_coach.quote || "Not specified",
+            quote: c.quote || c.coachingPhilosophy || c.coaching_philosophy || selectedTeam?.head_coach.quote || "Not specified",
+            certificates: Array.isArray(c.professional_documents) && c.professional_documents.length > 0 ? c.professional_documents.map((d: any) => typeof d === 'string' ? d.replace(/\.[^/.]+$/, "") : (d.name || "Certified Coach")) : (Array.isArray(c.certificates) && c.certificates.length > 0 ? c.certificates : []),
+            contact_info: {
+              email: c.email || c.contact_info?.email || "Not specified",
+              facebook: c.facebook || c.contact_info?.facebook || "Not specified",
+              phone: c.contact_number || c.phone || c.contact_info?.phone || "Not specified",
+            },
+          });
+        }
+      } catch (_) {}
+    })();
+  };
+
+  // SCREEN ROUTING RENDER
+  if (currentScreen === "TEAM_DETAILS" && selectedTeam) {
+    return (
+      <TeamDetailsScreen
+        team={selectedTeam}
+        onBack={() => setCurrentScreen("DIRECTORY")}
+        onViewCoach={(coachId) => handleOpenCoach(coachId)}
+      />
+    );
+  }
+
+  if (currentScreen === "COACH_PROFILE") {
+    const coachToDisplay = selectedCoach || (selectedTeam ? {
+      coach_id: selectedTeam.head_coach.coach_id,
+      full_name: (selectedTeam.head_coach.full_name && selectedTeam.head_coach.full_name.toLowerCase() !== "coach") ? selectedTeam.head_coach.full_name : "Head Coach",
+      institution: selectedTeam.team_name || "Athletic Program",
+      role_title: selectedTeam.head_coach.role_title || "Head Coach",
+      sport: selectedTeam.sport_type,
+      sport_type: selectedTeam.sport_type,
+      tags: [selectedTeam.sport_type, "VERIFIED COACH"],
+      years_experience: selectedTeam.head_coach.years_experience || "Not specified",
+      core_specialties: [],
+      success_rate: "Not specified",
+      recruits_placed: "",
+      philosophy: selectedTeam.head_coach.quote || "Not specified",
+      quote: selectedTeam.head_coach.quote || "Not specified",
+      certificates: [],
+      contact_info: {
+        email: "Not specified",
+        facebook: "Not specified",
+        phone: "Not specified",
+      },
+    } : null);
+
+    if (coachToDisplay) {
+      const isAlreadyInquired = inquiries.some((inq) => {
+        const inqName = (inq.coach_name || "").toLowerCase().replace(/^coach\s+/, "").trim();
+        const selName = (coachToDisplay.full_name || "").toLowerCase().replace(/^coach\s+/, "").trim();
+        return inqName && selName && (inqName.includes(selName) || selName.includes(inqName));
+      });
+
+      return (
+        <InquireCoachScreen
+          coach={coachToDisplay}
+          isAlreadyInquired={isAlreadyInquired}
+          athleteCategory={athleteCategory}
+          onBack={() => setCurrentScreen(selectedTeam ? "TEAM_DETAILS" : "DIRECTORY")}
+          onGoHome={() => setCurrentScreen("DIRECTORY")}
+          onGoInquiries={() => setCurrentScreen("INQUIRIES")}
+        />
+      );
+    }
+  }
+
+  if (currentScreen === "INQUIRIES") {
+    return (
+      <InquiriesScreen
+        inquiries={inquiries}
+        onBack={() => setCurrentScreen("DIRECTORY")}
+      />
+    );
+  }
+
+  // SCREEN 1: TEAMS DIRECTORY PAGE
+  return (
+    <View style={styles.container}>
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.scrollContent}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing || (isLoading && filteredTeams.length > 0)}
+            onRefresh={handleRefresh}
+            tintColor="#00C8FF"
+            colors={["#00C8FF"]}
+          />
+        }
+      >
+        {/* Search Row */}
+        <View style={styles.searchRow}>
+          <View style={styles.searchInputContainer}>
+            <Ionicons
+              name="search-outline"
+              size={18}
+              color="#38BDF8"
+              style={styles.searchIcon}
+            />
+            <TextInput
+              style={styles.searchInput}
+              placeholder="Search teams, coaches, sports..."
+              placeholderTextColor="#64748B"
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+            />
+            {searchQuery.length > 0 && (
+              <Pressable onPress={() => setSearchQuery("")} hitSlop={8}>
+                <Ionicons name="close-circle" size={18} color="#64748B" />
+              </Pressable>
+            )}
+          </View>
+
+          <Pressable
+            style={styles.inquiriesQuickLink}
+            onPress={() => setCurrentScreen("INQUIRIES")}
+            accessibilityLabel="Inquiries Status Tracking"
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          >
+            <Ionicons name="mail-unread-outline" size={22} color="#38BDF8" />
+            <Text style={styles.inquiriesQuickText}>INQUIRIES</Text>
+          </Pressable>
+        </View>
+
+        {/* Sport Filter Chips Horizontal Scroll */}
+        <ScrollView
+          horizontal
+          nestedScrollEnabled={true}
+          keyboardShouldPersistTaps="handled"
+          showsHorizontalScrollIndicator={false}
+          style={styles.filterScroll}
+          contentContainerStyle={styles.filterScrollContent}
+        >
+          {sportChips.map((chip) => {
+            const isSelected = selectedSport === chip.value || (chip.value === "ALL" && (!selectedSport || selectedSport === "ALL"));
+            return (
+              <Pressable
+                key={chip.value}
+                style={[
+                  styles.sportChip,
+                  isSelected && styles.sportChipActive,
+                ]}
+                onPress={() => {
+                  if (chip.value === "ALL") {
+                    setSelectedSport("ALL");
+                  } else {
+                    setSelectedSport(selectedSport === chip.value ? "ALL" : chip.value);
+                  }
+                }}
+              >
+                {renderSportChipIcon(chip.value, isSelected)}
+                <Text
+                  style={[
+                    styles.sportChipText,
+                    isSelected && styles.sportChipTextActive,
+                  ]}
+                >
+                  {chip.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+
+        {/* Section Title */}
+        <Text style={styles.sectionTitle}>Teams</Text>
+
+        {/* Skeleton Loaders or Team Cards List */}
+        {isLoading && (!filteredTeams || filteredTeams.length === 0) ? (
+          <View style={styles.skeletonContainer}>
+            {[1, 2, 3].map((key) => (
+              <Animated.View
+                key={key}
+                style={[styles.skeletonCard, { opacity: pulseAnim }]}
+              />
+            ))}
+          </View>
+        ) : filteredTeams.length === 0 ? (
+          <View style={{ paddingVertical: 40, alignItems: "center" }}>
+            <Ionicons name="shield-outline" size={48} color="#64748B" />
+            <Text style={{ color: "#F8FAFC", fontSize: 16, fontWeight: "700", marginTop: 12 }}>No Sports Teams Found</Text>
+            <Text style={{ color: "#94A3B8", fontSize: 13, marginTop: 4 }}>No teams match the current filter.</Text>
+          </View>
+        ) : (
+          filteredTeams.map((team) => (
+            <View key={team.team_id} style={styles.teamCard}>
+              <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                <Text style={[styles.teamName, { flex: 1, marginRight: 8 }]}>{team.team_name}</Text>
+                {team.is_my_team && (
+                  <View style={{ backgroundColor: "#0284C7", paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 }}>
+                    <Text style={{ color: "#FFF", fontSize: 10, fontWeight: "700" }}>CURRENT TEAM</Text>
+                  </View>
+                )}
+              </View>
+              <Text style={styles.sportTag}>{team.sport_type}</Text>
+              <Text style={styles.teamDescription} numberOfLines={2}>
+                {team.description}
+              </Text>
+
+              {/* Card Footer Row */}
+              <View style={styles.cardFooter}>
+                <View>
+                  <Text style={styles.headCoachLabel}>HEAD COACH</Text>
+                  <Text style={styles.headCoachName}>
+                    {team.head_coach.full_name}
+                  </Text>
+                </View>
+
+                <Pressable
+                  style={styles.viewTeamButton}
+                  onPress={() => handleOpenTeam(team)}
+                >
+                  <Text style={styles.viewTeamText}>VIEW TEAM</Text>
+                </Pressable>
+              </View>
+            </View>
+          ))
+        )}
+      </ScrollView>
+    </View>
+  );
+}
+
+export function Teams(props: TeamsProps) {
+  const existingContext = useContext(CoachesContext);
+  if (existingContext) {
+    return <TeamsContent {...props} />;
+  }
+  return (
+    <CoachesProvider athleteCategory={props.athleteCategory}>
+      <TeamsContent {...props} />
+    </CoachesProvider>
+  );
+}
